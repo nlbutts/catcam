@@ -1,20 +1,30 @@
 #!/usr/bin/env python3
-"""Clean up Grounding DINO prelabels before human review.
+"""Turn raw Grounding DINO prelabels into cleaned boxes for the labeler.
 
-* drops absurdly large boxes (more than ``--max-area-frac`` of the frame —
-  those are false positives on the mesh/ramp), and
-* merges near-duplicate overlapping boxes (IoU >= ``--iou``) into one
-  averaged box.
+Input (``data/training/prelabels_raw.json``)::
 
-Reads/writes the same ``prelabels.json`` format used by ``tools/labeler.py``;
-the raw input is kept as ``<name>.raw.json``.
+    filename -> {"boxes": [[x1,y1,x2,y2], ...], "scores": [0.81, ...]}
+
+or the legacy ``filename -> [[x1,y1,x2,y2], ...]`` shape.
+
+Cleaning steps per frame:
+* drop boxes smaller than ``--min-side`` px,
+* drop boxes covering more than ``--max-area-frac`` of the frame
+  (Grounding DINO false positives on the mesh/ramp),
+* drop boxes below ``--min-score`` (when scores are available),
+* merge near-duplicate overlapping boxes (IoU >= ``--iou``), keeping the
+  highest-scoring box of each cluster,
+* cap at ``--max-boxes``.
+
+Output (``data/training/prelabels.json``): ``filename -> [[x1,y1,x2,y2], ...]``
+as consumed by ``tools/labeler.py --prelabels``.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import shutil
+from collections import Counter
 from pathlib import Path
 
 from PIL import Image
@@ -32,80 +42,74 @@ def iou(a, b) -> float:
     return inter / (area_a + area_b - inter + 1e-9)
 
 
-def merge_clusters(boxes: list[list[float]], iou_thresh: float) -> list[list[float]]:
-    n = len(boxes)
-    parent = list(range(n))
-
-    def find(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
-    for i in range(n):
-        for j in range(i + 1, n):
-            if iou(boxes[i], boxes[j]) >= iou_thresh:
-                parent[find(i)] = find(j)
-    groups: dict[int, list[list[float]]] = {}
-    for i, b in enumerate(boxes):
-        groups.setdefault(find(i), []).append(b)
-    out = []
-    for grp in groups.values():
-        out.append([round(sum(v) / len(grp), 1) for v in zip(*grp)])
-    return out
+def nms(boxes: list[list[float]], scores: list[float], iou_thresh: float):
+    """Greedy NMS: sort by score desc, keep box if IoU with kept boxes < thresh."""
+    order = sorted(range(len(boxes)), key=lambda i: scores[i], reverse=True)
+    kept_idx: list[int] = []
+    for i in order:
+        if all(iou(boxes[i], boxes[j]) < iou_thresh for j in kept_idx):
+            kept_idx.append(i)
+    return [boxes[i] for i in kept_idx], [scores[i] for i in kept_idx]
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--prelabels", default="data/training/prelabels.json")
+    ap.add_argument("--prelabels", default="data/training/prelabels_raw.json")
+    ap.add_argument("--out", default="data/training/prelabels.json")
     ap.add_argument("--frames", default="data/training/frames")
     ap.add_argument("--iou", type=float, default=0.35)
     ap.add_argument("--max-area-frac", type=float, default=0.08)
+    ap.add_argument("--min-score", type=float, default=0.0)
+    ap.add_argument("--min-side", type=float, default=8.0)
     ap.add_argument("--max-boxes", type=int, default=4)
     args = ap.parse_args()
 
-    p = Path(args.prelabels)
-    raw = json.loads(p.read_text())
-    raw_copy = p.with_suffix(".raw.json")
-    if not raw_copy.exists():
-        shutil.copy2(p, raw_copy)
-
+    raw = json.loads(Path(args.prelabels).read_text())
     sizes: dict[str, tuple[int, int]] = {}
     cleaned: dict[str, list] = {}
     dropped = merged = 0
-    for name, boxes in raw.items():
-        fp = Path(args.frames) / name
-        if name in sizes:
-            w, h = sizes[name]
+    for name, entry in raw.items():
+        if isinstance(entry, dict):
+            boxes = [[float(v) for v in b] for b in entry.get("boxes", [])]
+            scores = [float(s) for s in entry.get("scores", [1.0] * len(boxes))]
         else:
+            boxes = [[float(v) for v in b] for b in entry]
+            scores = [1.0] * len(boxes)
+
+        fp = Path(args.frames) / name
+        if name not in sizes:
             try:
                 with Image.open(fp) as im:
-                    w, h = im.size
+                    sizes[name] = im.size
             except Exception:
                 cleaned[name] = []
                 continue
-            sizes[name] = (w, h)
+        w, h = sizes[name]
         frame_area = float(w * h)
-        kept = []
-        for b in boxes:
+
+        keep_boxes, keep_scores = [], []
+        for b, s in zip(boxes, scores):
+            if s < args.min_score:
+                dropped += 1
+                continue
+            if (b[2] - b[0]) < args.min_side or (b[3] - b[1]) < args.min_side:
+                dropped += 1
+                continue
             area = max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
             if area / frame_area > args.max_area_frac:
                 dropped += 1
                 continue
-            if (b[2] - b[0]) < 8 or (b[3] - b[1]) < 8:
-                dropped += 1
-                continue
-            kept.append([float(v) for v in b])
-        before = len(kept)
-        if kept:
-            kept = merge_clusters(kept, args.iou)
-        merged += before - len(kept)
-        cleaned[name] = kept[: args.max_boxes]
+            keep_boxes.append(b)
+            keep_scores.append(s)
 
-    p.write_text(json.dumps(cleaned))
-    from collections import Counter
+        before = len(keep_boxes)
+        keep_boxes, keep_scores = nms(keep_boxes, keep_scores, args.iou)
+        merged += before - len(keep_boxes)
+        # highest score first, capped
+        cleaned[name] = keep_boxes[: args.max_boxes]
 
-    print(f"cleaned {len(cleaned)} frames: dropped {dropped} big/small, merged {merged} duplicates")
+    Path(args.out).write_text(json.dumps(cleaned))
+    print(f"cleaned {len(cleaned)} frames: dropped {dropped}, merged {merged} duplicates")
     print("box-count distribution:", dict(Counter(len(v) for v in cleaned.values())))
     return 0
 
