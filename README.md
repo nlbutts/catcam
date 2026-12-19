@@ -149,6 +149,41 @@ Assistant webhook (see [docs/homeassistant.md](docs/homeassistant.md)).
 If the engine is ever missing, catcam automatically falls back to
 `models/yolo26n.pt` on the GPU.
 
+## Training a custom cat detector
+
+When the stock COCO model struggles with an unusual view (e.g. cats seen
+through catio netting from above), fine-tune YOLO26n on frames from your own
+camera. Everything runs on a regular x86 CPU box (the Orin stays
+inference-only).
+
+```bash
+# 1. Collect frames from the live stream (motion + heartbeat sampling).
+#    Point the live encoder at full resolution first:
+curl -s -X POST http://orin:8100/api/settings -H 'Content-Type: application/json' \
+  -d '{"live_width": 2560, "live_height": 1440, "jpeg_quality": 90, "live_fps": 5}'
+python tools/collect_training_frames.py --out data/training/frames \
+    --duration-hours 6 --max 2000
+# restore the live settings afterwards (960x540, q75, 12 fps)
+
+# 2. Pre-label with Grounding DINO ("cat." prompt), then clean up the boxes
+python tools/prelabel_frames.py --frames data/training/frames --out data/training/prelabels.json
+python tools/clean_prelabels.py --prelabels data/training/prelabels.json --frames data/training/frames
+
+# 3. Review/adjust in the browser labeler (http://localhost:8200)
+python tools/labeler.py --frames data/training/frames --labels data/training/labels \
+    --list-file data/training/selected.txt --prelabels data/training/prelabels.json
+
+# 4. Build the YOLO dataset and fine-tune on CPU
+python tools/build_dataset.py --frames data/training/frames --labels data/training/labels \
+    --out data/training/dataset
+python -c "from ultralytics import YOLO; YOLO('models/yolo26n.pt').train( \
+    data='data/training/dataset/data.yaml', epochs=80, imgsz=640, batch=8, \
+    device='cpu', project='data/training/runs', name='catcam', plots=False)"
+
+# 5. Export the trained weights to a TensorRT engine on the Orin and point
+#    yolo.model_path at it in config.yaml
+```
+
 ## How it works
 
 ```
