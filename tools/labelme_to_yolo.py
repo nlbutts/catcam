@@ -120,6 +120,8 @@ def main() -> int:
     ap.add_argument("--out", default="data/training/labels")
     ap.add_argument("--seg-out", default="", help="optional YOLO-seg labels dir")
     ap.add_argument("--classes", default="cat", help="comma separated class names")
+    ap.add_argument("--aliases", default="",
+                    help='comma list raw=canonical, e.g. "cat1=cat,cat2=cat"')
     ap.add_argument("--min-side", type=float, default=2.0)
     args = ap.parse_args()
 
@@ -131,6 +133,11 @@ def main() -> int:
         seg_out.mkdir(parents=True, exist_ok=True)
 
     classes = {c.strip().lower(): i for i, c in enumerate(args.classes.split(",")) if c.strip()}
+    aliases = {}
+    for part in args.aliases.split(","):
+        if "=" in part:
+            raw, canon = part.split("=", 1)
+            aliases[raw.strip().lower()] = canon.strip().lower()
 
     n_files = n_boxes = n_empty = n_skipped = n_polys = 0
     images_seen: set[str] = set()
@@ -149,9 +156,10 @@ def main() -> int:
 
         lines, seg_lines = [], []
         for shape in data.get("shapes") or []:
-            label = str(shape.get("label", "")).strip().lower()
+            raw_label = str(shape.get("label", "")).strip().lower()
+            label = aliases.get(raw_label, raw_label)
             if label not in classes:
-                print(f"WARN: {jf.name}: skipping label {label!r}")
+                print(f"WARN: {jf.name}: skipping label {raw_label!r}")
                 n_skipped += 1
                 continue
             bbox, poly = shape_to_geometry(shape, W, H)
