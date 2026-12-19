@@ -6,7 +6,10 @@ Writes ``data/training/prelabels_raw.json``:
 original-image pixels. ``tools/clean_prelabels.py`` turns that into the
 cleaned ``prelabels.json`` used by the labeler (``tools/labeler.py``).
 
-Runs on CPU or GPU (``--device cuda`` uses ROCm/CUDA wheels transparently);
+Uses ``tools/grounding_dino.py`` (torchvision-free preprocessing) so it
+works with plain torch/torchvision-less environments, including ROCm builds.
+
+Runs on CPU or GPU (``--device cuda``; ROCm also shows up as cuda in torch);
 saves incrementally so it can be stopped and resumed.
 """
 
@@ -14,12 +17,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 import time
 from pathlib import Path
 
 import torch
 from PIL import Image
-from transformers import AutoModelForZeroShotObjectDetection, AutoProcessor
+from transformers import AutoModelForZeroShotObjectDetection, AutoTokenizer
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from grounding_dino import postprocess, prepare_pixel_values, tokenize  # noqa: E402
 
 MODEL_ID = "IDEA-Research/grounding-dino-tiny"
 
@@ -58,11 +65,12 @@ def main() -> int:
     print(f"{len(todo)} frames to process on {dev} ({len(prelabels)} already done)")
 
     t0 = time.time()
-    processor = AutoProcessor.from_pretrained(MODEL_ID)
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
     model = AutoModelForZeroShotObjectDetection.from_pretrained(MODEL_ID)
     model.to(dev).eval()
     if args.half and dev.type == "cuda":
         model.half()
+    enc = tokenize(tokenizer, args.text, dev)
     print(f"model ready on {dev} in {time.time()-t0:.1f}s")
     if dev.type == "cpu":
         torch.set_num_threads(max(1, min(16, torch.get_num_threads())))
@@ -73,18 +81,20 @@ def main() -> int:
         if p.name in prelabels:
             continue
         image = Image.open(p).convert("RGB")
-        inputs = processor(images=image, text=args.text, return_tensors="pt")
-        inputs = {k: (v.to(dev) if torch.is_tensor(v) else v) for k, v in inputs.items()}
-        if args.half and dev.type == "cuda" and "pixel_values" in inputs:
-            inputs["pixel_values"] = inputs["pixel_values"].half()
+        pixel_values, pixel_mask, _ = prepare_pixel_values(image, dev)
+        if args.half and dev.type == "cuda":
+            pixel_values = pixel_values.half()
         with torch.no_grad():
-            outputs = model(**inputs)
-        res = processor.post_process_grounded_object_detection(
-            outputs.to("cpu") if hasattr(outputs, "to") else outputs,
-            inputs["input_ids"].cpu(),
-            threshold=args.threshold,
-            text_threshold=args.text_threshold,
-            target_sizes=[image.size[::-1]],
+            outputs = model(
+                pixel_values=pixel_values,
+                pixel_mask=pixel_mask,
+                input_ids=enc["input_ids"],
+                attention_mask=enc.get("attention_mask"),
+                token_type_ids=enc.get("token_type_ids"),
+            )
+        res = postprocess(
+            outputs, enc["input_ids"].cpu(), tokenizer,
+            args.threshold, args.text_threshold, [image.size[::-1]],
         )[0]
         boxes, scores = [], []
         for score, label, box in zip(res["scores"], res["labels"], res["boxes"]):
