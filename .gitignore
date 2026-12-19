@@ -8,3 +8,7 @@ models/*.pt
 
 # Real camera credentials — commit config.yaml.example instead.
 config.yaml
+
+# training outputs and exported engines
+runs/
+models/*.engine
