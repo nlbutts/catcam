@@ -251,8 +251,8 @@ function draw(){
 }
 function evPos(e){
   const r = cv.getBoundingClientRect();
-  return [ (e.clientX - r.left) * (img.naturalWidth / cv.width),
-           (e.clientY - r.top) * (img.naturalHeight / cv.height) ];
+  return [ (e.clientX - r.left) * (img.naturalWidth / r.width),
+           (e.clientY - r.top) * (img.naturalHeight / r.height) ];
 }
 cv.addEventListener('mousedown', e => {
   if (!img) return;
@@ -321,6 +321,8 @@ def main() -> int:
     ap.add_argument("--port", type=int, default=8200)
     args = ap.parse_args()
     CFG.update(vars(args))
+    for key in ("frames", "labels", "list_file", "prelabels"):
+        CFG[key] = str(Path(CFG[key]).resolve())
     app.run(host=args.host, port=args.port, debug=False, threaded=True)
     return 0
 
