@@ -165,15 +165,23 @@ python tools/collect_training_frames.py --out data/training/frames \
     --duration-hours 6 --max 2000
 # restore the live settings afterwards (960x540, q75, 12 fps)
 
-# 2. Pre-label with Grounding DINO ("cat." prompt), then clean up the boxes
-python tools/prelabel_frames.py --frames data/training/frames --out data/training/prelabels.json
-python tools/clean_prelabels.py --prelabels data/training/prelabels.json --frames data/training/frames
+# 2. Optional: pre-label with Grounding DINO ("cat." prompt, works on ROCm GPUs)
+#    and clean the raw prelabels (only if you want suggested boxes)
+python tools/prelabel_frames.py --frames data/training/frames \
+    --out data/training/prelabels_raw.json --threshold 0.12 --device cuda
+python tools/clean_prelabels.py --prelabels data/training/prelabels_raw.json \
+    --out data/training/prelabels.json --frames data/training/frames
 
-# 3. Review/adjust in the browser labeler (http://localhost:8200)
-python tools/labeler.py --frames data/training/frames --labels data/training/labels \
-    --list-file data/training/selected.txt --prelabels data/training/prelabels.json
+# 3. Hand-label segmentation masks in LabelMe (polygons; optional: convert to
+#    mask shapes). LabelMe reads/writes <stem>.json sidecars next to the images.
+#    (tools/labeler.py is an alternative lightweight browser labeler.)
+pip install labelme   # e.g. in a dedicated venv
+labelme data/training/labelme
 
-# 4. Build the YOLO dataset and fine-tune on CPU
+# 4. Convert LabelMe masks to YOLO labels (bbox + optional YOLO-seg polygons),
+#    build the dataset and fine-tune on CPU
+python tools/labelme_to_yolo.py --labelme data/training/labelme \
+    --out data/training/labels --seg-out data/training/labels-seg
 python tools/build_dataset.py --frames data/training/frames --labels data/training/labels \
     --out data/training/dataset
 python -c "from ultralytics import YOLO; YOLO('models/yolo26n.pt').train( \
