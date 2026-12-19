@@ -6,6 +6,7 @@ import logging
 import threading
 import time
 from collections import deque
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
@@ -14,7 +15,9 @@ import numpy as np
 
 from .camera.rtsp import RtspCamera
 from .config import Settings, settings
+from .counting import CatCounter, CountEvent
 from .detection.yolo import DetectionResult, YoloDetector
+from .notifier import Notifier, build_notifier
 from .settings_store import SettingsStore
 from .storage.db import Database
 from .storage.detections import DetectionStore
@@ -38,12 +41,18 @@ class MonitorService:
             self._cfg.recording.clip_width,
             self._cfg.recording.clip_height,
         )
+        self._counter = CatCounter(
+            window_sec=self._cfg.counting.window_sec,
+            stable_sec=self._cfg.counting.stable_sec,
+        )
+        self._notifier: Notifier = build_notifier(self._cfg.notification)
         self._thread: Optional[threading.Thread] = None
         self._sweep_thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
         self._status_lock = threading.Lock()
         self._status: dict[str, object] = {
             "cat_present": False,
+            "cat_count": 0,
             "confidence": 0.0,
             "fps": 0.0,
             "inference_ms": 0.0,
@@ -164,6 +173,13 @@ class MonitorService:
             "last_updated": timestamp,
         })
 
+        # Cat count tracking — runs every frame, independent of clip
+        # recording and hold-off, so departures are always reported.
+        count_event = self._counter.update(len(detection.detections), timestamp)
+        self._status_update({"cat_count": self._counter.count or 0})
+        if count_event is not None:
+            self._handle_count_event(count_event)
+
         if not detection.target_present or self._is_recording or in_holdoff:
             state = (
                 "saving" if self._is_recording else ("cooldown" if in_holdoff else "monitoring")
@@ -226,6 +242,48 @@ class MonitorService:
             LOGGER.error("clip finalisation failed", exc_info=True)
         finally:
             self._is_recording = False
+
+    def _handle_count_event(self, event: CountEvent) -> None:
+        """Notify when the smoothed cat count changes (decrements by default)."""
+        if not event.is_decrease and not self._cfg.counting.notify_increases:
+            LOGGER.info(
+                "cat count increased %s → %s (no notification)",
+                event.previous, event.current,
+            )
+            return
+
+        when = datetime.fromtimestamp(event.timestamp).strftime("%H:%M:%S")
+        if event.all_left:
+            title = "Cat left the field of view"
+            message = f"All cats left — count went from {event.previous} to 0 at {when}."
+        elif event.is_decrease:
+            title = "Cat count decreased"
+            message = (
+                f"Cat count went from {event.previous} to {event.current} "
+                f"(−{abs(event.delta)}) at {when}."
+            )
+        else:
+            title = "Cat count increased"
+            message = (
+                f"Cat count went from {event.previous} to {event.current} "
+                f"(+{event.delta}) at {when}."
+            )
+
+        LOGGER.info("count event: %s → %s", event.previous, event.current)
+        self._notifier.send(
+            title,
+            message,
+            event="cat_count_changed",
+            **{
+                "from": event.previous,
+                "to": event.current,
+                "camera": self._cfg.camera.host,
+                "timestamp": event.timestamp,
+                "iso_time": datetime.fromtimestamp(event.timestamp).isoformat(
+                    timespec="seconds"
+                ),
+            },
+        )
 
     # -- encoding ------------------------------------------------------------------
     def _maybe_encode_live(self, frame: np.ndarray) -> None:

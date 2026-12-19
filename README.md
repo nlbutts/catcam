@@ -11,8 +11,12 @@ ZeroMQ sidecar, everything runs locally.
 ## Features
 
 - **Live stream** in the browser (MJPEG) with cat bounding boxes drawn on
-- **Cat detection** with YOLO26n on CPU (~17 ms/frame at 640px — keeps up with
-  the camera's 15 fps)
+- **Cat detection** with YOLO26n — CPU (~17 ms/frame) or Jetson GPU/TensorRT
+- **Cat counting**: smoothed count of cats in view (sliding-window median +
+  stability confirmation, so flicker never fires and real changes never are)
+- **Notifications** when the count drops (any decrement, including "cat
+  left the field of view") via a Home Assistant webhook — see
+  [docs/homeassistant.md](docs/homeassistant.md)
 - **Clip + snapshot on detection**: 5 s of pre-trigger footage plus a
   configurable recording length, encoded to H.264 MP4 via ffmpeg
 - **Hold-off cooldown** so one cat visit doesn't spam the event log
@@ -86,6 +90,62 @@ journalctl --user -u catcam.service -f
 
 The unit restarts automatically on failure and waits for the network.
 
+## Running on a Jetson Orin (GPU)
+
+The recommended host is a Jetson Orin Nano (aarch64, JetPack 6): the system
+Python already carries a working Jetson torch build (`cuda: True`), and
+YOLO26n runs on the GPU — ~34 ms/frame fp32, less with a TensorRT engine.
+
+One-time setup on the Orin (as user `orin`):
+
+```bash
+git clone git@github.com:nlbutts/catcam.git ~/projects/catcam
+cd ~/projects/catcam
+cp config.yaml.example config.yaml   # edit credentials; set device: 0
+
+# venv reusing the system stack (torch nv24.8+CUDA, opencv, numpy, flask,
+# pyyaml all live in ~/.local and are visible via --system-site-packages):
+python3 -m venv --system-site-packages .venv
+.venv/bin/pip install --upgrade pip
+
+# ultralytics WITHOUT dependency resolution: its torchvision requirement is
+# metadata-only (all torchvision imports in ultralytics are lazy/scoped and
+# the detect path never touches it; Jetson torchvision builds are fragile).
+# Install the remaining deps manually:
+.venv/bin/pip install ultralytics==8.4.123 --no-deps
+.venv/bin/pip install matplotlib pillow psutil polars nvidia-ml-py \
+    ultralytics-thop "filelock>=3.16.1" onnx onnxslim
+
+# ultralytics reads torchvision's package metadata at import time; a stub
+# dist-info satisfies it without installing the (broken) package:
+mkdir -p .venv/lib/python3.10/site-packages/torchvision-0.20.0.dist-info
+printf 'Metadata-Version: 2.1\nName: torchvision\nVersion: 0.20.0\n' \
+  > .venv/lib/python3.10/site-packages/torchvision-0.20.0.dist-info/METADATA
+
+# One-time TensorRT engine export (recommended; needs onnx + jetson libs):
+LD_LIBRARY_PATH=/home/orin/jetson_libs/usr/lib/aarch64-linux-gnu \
+PYTHONPATH=/home/orin/jetson_libs/usr/lib/python3.10/dist-packages \
+.venv/bin/python -c "from ultralytics import YOLO; YOLO('models/yolo26n.pt').export(format='engine', imgsz=640, half=True, device=0)"
+```
+
+The Orin's systemd unit needs two extra `Environment` lines so torch finds
+`libcusparseLt` and TensorRT's Python package (mirrors cam-monitor.service):
+
+```ini
+[Service]
+Environment=LD_LIBRARY_PATH=/home/orin/jetson_libs/usr/lib/aarch64-linux-gnu
+Environment=PYTHONPATH=/home/orin/jetson_libs/usr/lib/python3.10/dist-packages
+```
+
+Install `systemd/catcam.service` as a user service as usual, plus once:
+`sudo loginctl enable-linger orin` (start at boot without a login).
+In `config.yaml` set `yolo.device: 0`, `yolo.model_path:
+models/yolo26n.engine`, and point `notification.url` at the local Home
+Assistant webhook (see [docs/homeassistant.md](docs/homeassistant.md)).
+
+If the engine is ever missing, catcam automatically falls back to
+`models/yolo26n.pt` on the GPU.
+
 ## How it works
 
 ```
@@ -95,8 +155,10 @@ Tapo camera ──RTSP/TCP──► RtspCamera thread
                             │                        annotated JPEG ──► /stream.mjpg
                             │                                      │
                             │                        cat confirmed ──► snapshot + hold-off
-                            └─ JPEG ring buffer (pre-trigger) ──► ffmpeg clip writer
-                                                                   └─► data/clips/*.mp4
+                            │                        count change ──► CatCounter ──► notifier
+                            │                                                          │
+                            └─ JPEG ring buffer (pre-trigger) ──► ffmpeg clip writer  ▼
+                                                                   └─► data/clips/*.mp4   HA webhook
 SQLite (data/catcam.db): detections + runtime settings
 Flask (port 8100): UI, status/detections/settings APIs, MJPEG stream
 ```

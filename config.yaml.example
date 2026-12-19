@@ -42,6 +42,19 @@ storage:
   disk_free_percent_target: 5.0      # prune oldest events until back above this
   sweep_interval_sec: 300
 
+# Cat counting: smoothed count of cats in view; a change must persist for
+# stable_sec before it fires (kills single-frame flicker, keeps real
+# decreases — including "cat left" — from ever being missed).
+counting:
+  window_sec: 3.0
+  stable_sec: 2.0
+  notify_increases: false  # also notify when cats arrive (default: departures only)
+
+# Notifications when the cat count drops. See docs/homeassistant.md.
+notification:
+  type: none               # none | homeassistant
+  url: ""                  # e.g. http://localhost:8123/api/webhook/catcam
+
 # Seed values for the persisted runtime settings (overridable in the UI).
 settings:
   detection_confidence: 0.40

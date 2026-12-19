@@ -93,6 +93,23 @@ class RuntimeSettingsSeed:
 
 
 @dataclass(slots=True)
+class CountingSettings:
+    """Cat counting / change-detection tuning."""
+
+    window_sec: float = 3.0        # sliding window for the median count
+    stable_sec: float = 2.0        # new count must persist this long to fire
+    notify_increases: bool = False  # also notify when cats arrive
+
+
+@dataclass(slots=True)
+class NotificationSettings:
+    """Notification backend. type: none | homeassistant."""
+
+    type: str = "none"
+    url: str = ""
+
+
+@dataclass(slots=True)
 class WebSettings:
     host: str = "0.0.0.0"
     port: int = 8100
@@ -105,6 +122,8 @@ class Settings:
     yolo: YoloSettings
     recording: RecordingSettings
     storage: StorageSettings
+    counting: CountingSettings
+    notification: NotificationSettings
     runtime: RuntimeSettingsSeed
     web: WebSettings
     version: str = "1.0.0"
@@ -138,6 +157,8 @@ def load_settings(path: Path | str | None = None) -> Settings:
         yolo=_build(YoloSettings, raw.get("yolo")),
         recording=_build(RecordingSettings, raw.get("recording")),
         storage=_build(StorageSettings, raw.get("storage")),
+        counting=_build(CountingSettings, raw.get("counting")),
+        notification=_build(NotificationSettings, raw.get("notification")),
         runtime=_build(RuntimeSettingsSeed, raw.get("settings")),
         web=_build(WebSettings, raw.get("web")),
         version=str(raw.get("version", "1.0.0")),

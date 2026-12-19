@@ -44,6 +44,7 @@ async function pollStatus() {
       presence.className = "badge badge-idle value";
     }
     $("cat-overlay").classList.toggle("hidden", !s.cat_present);
+    $("cat-count").textContent = s.cat_count ?? 0;
 
     // Recording / cooldown state
     setStateBadge($("recording-state"), s.recording_state || "monitoring");

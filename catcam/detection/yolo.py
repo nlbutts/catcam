@@ -60,12 +60,21 @@ class YoloDetector:
                 model_path = Path(self._cfg.model_path)
                 if not model_path.is_absolute():
                     model_path = PROJECT_ROOT / model_path
+                if not model_path.exists() and model_path.suffix == ".engine":
+                    # Engine not exported on this machine — use the .pt weights.
+                    pt_path = model_path.with_suffix(".pt")
+                    if pt_path.exists():
+                        LOGGER.warning(
+                            "engine %s missing; falling back to %s",
+                            model_path.name, pt_path.name,
+                        )
+                        model_path = pt_path
                 if not model_path.exists():
                     # Fall back to the bare name so ultralytics auto-downloads it.
                     LOGGER.warning(
                         "model file %s missing; letting ultralytics fetch it", model_path
                     )
-                    model_path = Path(self._cfg.model_path.split("/")[-1])
+                    model_path = Path(model_path.name)
                 LOGGER.info("loading YOLO model %s", model_path)
                 start = time.perf_counter()
                 self._model = YOLO(str(model_path))
