@@ -1,5 +1,6 @@
 .venv/
 .venv-rocm/
+.venv-labelme/
 __pycache__/
 *.pyc
 data/
