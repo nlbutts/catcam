@@ -126,7 +126,7 @@ class Settings:
     notification: NotificationSettings
     runtime: RuntimeSettingsSeed
     web: WebSettings
-    version: str = "1.0.0"
+    version: str = "1.0.1"
 
     def runtime_defaults(self) -> dict[str, Any]:
         r = self.runtime
@@ -161,7 +161,7 @@ def load_settings(path: Path | str | None = None) -> Settings:
         notification=_build(NotificationSettings, raw.get("notification")),
         runtime=_build(RuntimeSettingsSeed, raw.get("settings")),
         web=_build(WebSettings, raw.get("web")),
-        version=str(raw.get("version", "1.0.0")),
+        version=str(raw.get("version", "1.0.1")),
     )
 
 

@@ -8,6 +8,21 @@ history (snapshots + video clips) and runtime settings.
 Inspired by [hangermon](../hangermon), but self-contained: one process, no
 ZeroMQ sidecar, everything runs locally.
 
+## Versioning rules
+
+CatCam uses a `MAJOR.MINOR.REVISION` version (shown in the UI header and in
+`/api/status`). **Every change must bump the version in the same commit:**
+
+- **Revision** bump (`X.Y.Z` → `X.Y.(Z+1)`) — for **any change**: small
+  fixes, docs, tooling, tweaks, new optional features.
+- **Minor** bump (`X.Y.Z` → `X.(Y+1).0`, revision resets to 0) — for a
+  **breaking change**: incompatible config keys, API shapes, or behavior.
+- **Major** bump (`X.Y.Z` → `(X+1).0.0`, minor and revision reset to 0) —
+  for **really big changes**: major rework or redesign.
+
+Keep the version in sync in `catcam/__init__.py` (`__version__`),
+`catcam/config.py`, `config.yaml.example`, and the local `config.yaml`.
+
 ## Features
 
 - **Live stream** in the browser (MJPEG) with cat bounding boxes drawn on
