@@ -1,0 +1,15 @@
+[Unit]
+Description=CatCam - Tapo RTSP cat detection monitor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/projects/catcam
+ExecStart=%h/projects/catcam/.venv/bin/python app.py
+Restart=on-failure
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target

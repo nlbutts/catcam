@@ -1,0 +1,5 @@
+# Web framework + config parsing.
+# opencv-python, ultralytics, torch and numpy are reused from the user's
+# system/user site-packages via the venv's --system-site-packages flag.
+Flask>=3.0
+PyYAML>=6.0

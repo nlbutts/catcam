@@ -1,0 +1,60 @@
+# CatCam configuration — EXAMPLE.
+#
+# Copy to config.yaml and fill in your camera credentials:
+#   cp config.yaml.example config.yaml
+#
+# config.yaml is git-ignored so real credentials never reach the repository.
+# Credentials can also be supplied (or overridden) via environment variables:
+#   CATCAM_RTSP_URL       full rtsp:// URL (ignores host/port/user/pass/path)
+#   CATCAM_RTSP_USER      camera username
+#   CATCAM_RTSP_PASSWORD  camera password
+
+camera:
+  host: 192.168.1.155
+  port: 554
+  username: YOUR_CAMERA_USERNAME
+  password: YOUR_CAMERA_PASSWORD
+  stream_path: /stream1        # Tapo main stream (some models also expose /stream0 sub-stream)
+  transport: tcp               # rtsp_transport passed to ffmpeg (tcp | udp)
+  pre_trigger_seconds: 5       # how much footage to keep before a detection fires
+  buffer_jpeg_quality: 90      # JPEG quality of ring-buffer frames (clip source)
+  reconnect_delay_seconds: 3   # pause between reconnect attempts
+
+yolo:
+  model_path: models/yolo26n.pt
+  target_labels:
+    - cat
+  confidence_threshold: 0.40
+  image_size: 640              # inference resolution
+  device: cpu                  # set to 0 (or "cuda") if a GPU is available
+
+recording:
+  clip_dir: data/clips
+  clip_width: 1280
+  clip_height: 720
+  clip_fps: 15
+  default_clip_seconds: 15     # seed value; runtime value editable in the UI
+
+storage:
+  data_dir: data
+  detection_dir: data/detections
+  disk_free_percent_threshold: 5.0   # start pruning below this free-disk %
+  disk_free_percent_target: 5.0      # prune oldest events until back above this
+  sweep_interval_sec: 300
+
+# Seed values for the persisted runtime settings (overridable in the UI).
+settings:
+  detection_confidence: 0.40
+  recording_length: 15
+  holdoff: 30
+  live_width: 960
+  live_height: 540
+  jpeg_quality: 75
+  live_fps: 12
+
+version: 1.0.0
+
+web:
+  host: 0.0.0.0
+  port: 8100
+  debug: false

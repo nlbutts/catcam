@@ -1,0 +1,297 @@
+"""Long-running monitoring service: RTSP capture → YOLO cat detection → web UI."""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from collections import deque
+from pathlib import Path
+from typing import Optional
+
+import cv2
+import numpy as np
+
+from .camera.rtsp import RtspCamera
+from .config import Settings, settings
+from .detection.yolo import DetectionResult, YoloDetector
+from .settings_store import SettingsStore
+from .storage.db import Database
+from .storage.detections import DetectionStore
+
+LOGGER = logging.getLogger(__name__)
+
+
+class MonitorService:
+    def __init__(self, cfg: Optional[Settings] = None) -> None:
+        self._cfg = cfg or settings
+        self._db = Database(self._cfg.storage.db_path)
+        self._settings = SettingsStore(self._db, self._cfg.runtime_defaults())
+        self._detections = DetectionStore(
+            self._db,
+            self._cfg.storage.detection_base,
+            self._cfg.recording.clip_base,
+        )
+        self._detector = YoloDetector(self._cfg.yolo)
+        self._camera = RtspCamera(
+            self._cfg.camera,
+            self._cfg.recording.clip_width,
+            self._cfg.recording.clip_height,
+        )
+        self._thread: Optional[threading.Thread] = None
+        self._sweep_thread: Optional[threading.Thread] = None
+        self._stop = threading.Event()
+        self._status_lock = threading.Lock()
+        self._status: dict[str, object] = {
+            "cat_present": False,
+            "confidence": 0.0,
+            "fps": 0.0,
+            "inference_ms": 0.0,
+            "recording_state": "monitoring",
+            "model_loaded": False,
+            "camera_connected": False,
+            "camera_fps": 0.0,
+            "camera_reconnects": 0,
+            "last_clip": None,
+            "last_updated": None,
+            "version": self._cfg.version,
+        }
+
+        self._fps_window: deque[float] = deque(maxlen=30)
+        self._latest_jpeg: Optional[bytes] = None
+        self._last_live_encode = 0.0
+        self._last_frame_ts = 0.0
+        self._last_detection_ts = 0.0
+        self._is_recording = False
+
+    # -- public API ------------------------------------------------------------
+    @property
+    def settings_store(self) -> SettingsStore:
+        return self._settings
+
+    @property
+    def detections(self) -> DetectionStore:
+        return self._detections
+
+    def start(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        LOGGER.info("starting catcam monitor service")
+        self._sweep_disk()
+        self._camera.start()
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, name="monitor-loop", daemon=True)
+        self._thread.start()
+        self._sweep_thread = threading.Thread(
+            target=self._sweep_loop, name="disk-sweep", daemon=True
+        )
+        self._sweep_thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=5)
+        if self._sweep_thread and self._sweep_thread.is_alive():
+            self._sweep_thread.join(timeout=5)
+        self._camera.stop()
+        self._db.close()
+
+    def latest_frame_bytes(self) -> Optional[bytes]:
+        return self._latest_jpeg
+
+    def status_snapshot(self) -> dict[str, object]:
+        with self._status_lock:
+            snapshot = dict(self._status)
+        holdoff = float(self._settings.get("holdoff", 30))
+        remaining = 0.0
+        if self._last_detection_ts:
+            remaining = max(0.0, holdoff - (time.time() - self._last_detection_ts))
+        snapshot["holdoff"] = holdoff
+        snapshot["holdoff_remaining"] = round(remaining, 1)
+        snapshot["holdoff_active"] = remaining > 0
+        snapshot["detection_count"] = self._detections.count()
+        camera = self._camera.status()
+        snapshot["camera_connected"] = camera["connected"]
+        snapshot["camera_fps"] = camera["fps"]
+        snapshot["camera_reconnects"] = camera["reconnects"]
+        snapshot["camera_last_error"] = camera["last_error"]
+        return snapshot
+
+    # -- main loop ---------------------------------------------------------------
+    def _run(self) -> None:
+        """Consume the latest captured frame, run detection, publish JPEGs."""
+        LOGGER.info("monitor loop started")
+        while not self._stop.is_set():
+            frame = self._camera.latest_frame()
+            if frame is None:
+                self._stop.wait(0.2)
+                continue
+            ts, image = frame
+            if ts == self._last_frame_ts:
+                # No new frame yet; inference is running faster than capture.
+                self._stop.wait(0.005)
+                continue
+            self._last_frame_ts = ts
+
+            self._fps_window.append(time.time())
+
+            confidence = float(self._settings.get("detection_confidence", 0.4))
+            try:
+                detection = self._detector.detect(image, confidence=confidence)
+            except Exception:
+                LOGGER.error("detection failed", exc_info=True)
+                self._status_update({"model_loaded": False})
+                self._stop.wait(1.0)
+                continue
+
+            self._maybe_encode_live(detection.annotated_frame)
+            self._handle_detection(ts, detection)
+
+    def _handle_detection(self, timestamp: float, detection: DetectionResult) -> None:
+        target_conf = max((d.confidence for d in detection.detections), default=0.0)
+        holdoff = float(self._settings.get("holdoff", 30))
+        in_holdoff = (
+            self._last_detection_ts > 0
+            and (time.time() - self._last_detection_ts) < holdoff
+        )
+
+        self._status_update({
+            "cat_present": detection.target_present,
+            "confidence": round(target_conf, 3),
+            "fps": self._compute_fps(),
+            "inference_ms": detection.inference_time_ms,
+            "model_loaded": self._detector.model_loaded,
+            "last_updated": timestamp,
+        })
+
+        if not detection.target_present or self._is_recording or in_holdoff:
+            state = (
+                "saving" if self._is_recording else ("cooldown" if in_holdoff else "monitoring")
+            )
+            self._status_update({"recording_state": state})
+            return
+
+        # Confirmed cat → snapshot + clip, then hold off.
+        recording_length = float(self._settings.get("recording_length", 15))
+        snapshot_jpeg = self._encode_jpeg(detection.annotated_frame, quality=88)
+        row = None
+        if snapshot_jpeg is not None:
+            row = self._detections.save_snapshot(
+                snapshot_jpeg, target_conf, detection.labels, timestamp
+            )
+        detection_id = row["id"] if row else None
+
+        self._is_recording = True
+        self._last_detection_ts = time.time()
+        LOGGER.info(
+            "cat detected (conf=%.2f) → snapshot + %.0fs clip",
+            target_conf, recording_length,
+        )
+
+        if detection_id is not None:
+            clip_path = (
+                self._cfg.recording.clip_base / f"clip_{detection_id}_{int(timestamp)}.mp4"
+            )
+            started = self._camera.record_clip(
+                clip_path,
+                recording_length,
+                self._cfg.recording.clip_fps,
+                on_done=lambda result, frames: self._clip_done(
+                    detection_id, result, frames
+                ),
+            )
+            if not started:
+                self._is_recording = False
+
+        self._status_update({"recording_state": "saving", "detection_id": detection_id})
+
+    def _clip_done(
+        self, detection_id: Optional[int], clip_path: Optional[Path], frames_written: int
+    ) -> None:
+        try:
+            if clip_path is not None and detection_id is not None:
+                fps = max(int(self._cfg.recording.clip_fps), 1)
+                duration = frames_written / fps
+                self._detections.attach_clip(detection_id, clip_path, duration)
+                self._status_update({
+                    "recording_state": "cooldown",
+                    "last_clip": {
+                        "name": clip_path.name,
+                        "timestamp": time.time(),
+                    },
+                })
+            else:
+                self._status_update({"recording_state": "cooldown"})
+        except Exception:
+            LOGGER.error("clip finalisation failed", exc_info=True)
+        finally:
+            self._is_recording = False
+
+    # -- encoding ------------------------------------------------------------------
+    def _maybe_encode_live(self, frame: np.ndarray) -> None:
+        live_fps = max(float(self._settings.get("live_fps", 12)), 1.0)
+        min_interval = 1.0 / live_fps
+        now = time.time()
+        if now - self._last_live_encode < min_interval:
+            return
+        self._last_live_encode = now
+        jpeg = self._encode_jpeg(
+            frame,
+            target_w=int(self._settings.get("live_width", 960)),
+            target_h=int(self._settings.get("live_height", 540)),
+            quality=int(self._settings.get("jpeg_quality", 75)),
+        )
+        if jpeg is not None:
+            self._latest_jpeg = jpeg
+
+    @staticmethod
+    def _encode_jpeg(
+        frame: np.ndarray,
+        target_w: Optional[int] = None,
+        target_h: Optional[int] = None,
+        quality: int = 85,
+    ) -> Optional[bytes]:
+        h, w = frame.shape[:2]
+        if target_w and target_h and (w, h) != (target_w, target_h):
+            interp = cv2.INTER_AREA if target_w < w else cv2.INTER_LINEAR
+            frame = cv2.resize(frame, (target_w, target_h), interpolation=interp)
+        ok, buf = cv2.imencode(
+            ".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)]
+        )
+        return buf.tobytes() if ok else None
+
+    # -- stats -----------------------------------------------------------------------
+    def _status_update(self, payload: dict[str, object]) -> None:
+        with self._status_lock:
+            self._status.update(payload)
+
+    def _compute_fps(self) -> float:
+        now = time.time()
+        while self._fps_window and now - self._fps_window[0] > 10.0:
+            self._fps_window.popleft()
+        if len(self._fps_window) < 2:
+            return 0.0
+        elapsed = self._fps_window[-1] - self._fps_window[0]
+        frames = len(self._fps_window)
+        return round((frames - 1) / elapsed, 2) if elapsed > 0 else 0.0
+
+    # -- retention ----------------------------------------------------------------------
+    def _sweep_loop(self) -> None:
+        interval = max(int(self._cfg.storage.sweep_interval_sec), 10)
+        while not self._stop.is_set():
+            self._stop.wait(timeout=interval)
+            if self._stop.is_set():
+                break
+            try:
+                self._sweep_disk()
+            except Exception:
+                LOGGER.error("disk sweep failed", exc_info=True)
+
+    def _sweep_disk(self) -> None:
+        self._detections.prune_for_disk(
+            threshold_percent=self._cfg.storage.disk_free_percent_threshold,
+            target_percent=self._cfg.storage.disk_free_percent_target,
+        )
+
+
+__all__ = ["MonitorService"]

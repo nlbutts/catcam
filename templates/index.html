@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>CatCam</title>
+    <link rel="stylesheet" href="/static/css/app.css" />
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🐱</text></svg>" />
+  </head>
+  <body>
+    <header>
+      <h1>🐱 CatCam <span id="app-version" class="version-tag"></span></h1>
+      <nav class="tabs">
+        <button id="tab-live" class="tab active" data-tab="live">Live</button>
+        <button id="tab-detections" class="tab" data-tab="detections">Detections</button>
+        <button id="tab-settings" class="tab" data-tab="settings">Settings</button>
+      </nav>
+    </header>
+
+    <main>
+      <!-- ================= LIVE ================= -->
+      <section id="pane-live" class="tab-pane">
+        <div class="card">
+          <div class="stream-container">
+            <img id="live-stream" src="/stream.mjpg" alt="Live camera stream" />
+            <div id="recording-overlay" class="overlay rec-overlay hidden">● REC</div>
+            <div id="cat-overlay" class="overlay cat-overlay hidden">CAT DETECTED</div>
+            <div id="camera-offline" class="overlay offline-overlay hidden">
+              📷 Camera reconnecting…
+            </div>
+          </div>
+
+          <div class="status-grid" id="status-panel">
+            <div class="status-item">
+              <span class="label">Cat</span>
+              <span id="presence" class="badge badge-idle value">CLEAR</span>
+            </div>
+            <div class="status-item">
+              <span class="label">State</span>
+              <span id="recording-state" class="state-badge monitoring value">MONITORING</span>
+            </div>
+            <div class="status-item">
+              <span class="label">Confidence</span>
+              <span id="confidence" class="value">0.00</span>
+            </div>
+            <div class="status-item">
+              <span class="label">FPS</span>
+              <span id="fps" class="value">0.0</span>
+            </div>
+            <div class="status-item">
+              <span class="label">Camera</span>
+              <span id="camera-state" class="state-badge monitoring value">CONNECTING</span>
+            </div>
+            <div class="status-item">
+              <span class="label">Inference</span>
+              <span id="inference-ms" class="value">-- ms</span>
+            </div>
+          </div>
+
+          <div id="model-banner" class="holdoff-banner hidden">
+            <span class="pulse"></span>
+            Loading YOLO26 model…
+          </div>
+
+          <div id="holdoff-banner" class="holdoff-banner hidden">
+            <span class="pulse"></span>
+            Hold-off active: <b id="holdoff-count">0</b>s before the next detection is saved
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= DETECTIONS ================= -->
+      <section id="pane-detections" class="tab-pane hidden">
+        <div class="section-header card">
+          <h2>Cat sightings</h2>
+          <div class="section-actions">
+            <span class="count-badge"><b id="detection-total">0</b> events</span>
+            <button id="detection-refresh" class="btn">Refresh</button>
+          </div>
+        </div>
+        <div id="detection-grid" class="detection-grid">
+          <p class="muted empty-note">No cats caught on camera yet.</p>
+        </div>
+      </section>
+
+      <!-- ================= SETTINGS ================= -->
+      <section id="pane-settings" class="tab-pane hidden">
+        <div class="card settings-card">
+          <h2>Settings</h2>
+          <p class="muted">
+            Changes are saved immediately and persisted across restarts.
+          </p>
+
+          <div class="settings-form">
+            <label class="field">
+              <span class="field-label">Detection confidence</span>
+              <input id="set-confidence" type="number" min="0.05" max="0.95" step="0.05" />
+              <span class="field-hint">Minimum score for a cat to count as detected.</span>
+            </label>
+
+            <label class="field">
+              <span class="field-label">Recording length on detection (s)</span>
+              <input id="set-recording" type="number" min="5" max="300" step="1" />
+              <span class="field-hint">Total clip duration, including pre-trigger footage.</span>
+            </label>
+
+            <label class="field">
+              <span class="field-label">Hold-off on detection (s)</span>
+              <input id="set-holdoff" type="number" min="0" max="3600" step="1" />
+              <span class="field-hint">Ignore further detections for this long after one is saved.</span>
+            </label>
+
+            <label class="field">
+              <span class="field-label">Live view resolution</span>
+              <select id="set-resolution"></select>
+              <span class="field-hint">Applied to the live stream immediately.</span>
+            </label>
+
+            <label class="field">
+              <span class="field-label">Live stream rate (fps)</span>
+              <input id="set-live-fps" type="number" min="1" max="30" step="1" />
+              <span class="field-hint">Cap on how many frames per second the browser receives.</span>
+            </label>
+
+            <label class="field">
+              <span class="field-label">JPEG quality: <b id="quality-value">75</b></span>
+              <input id="set-quality" type="range" min="10" max="95" step="1" />
+              <span class="field-hint">Higher is sharper, lower uses less bandwidth.</span>
+            </label>
+          </div>
+
+          <div class="settings-actions">
+            <button id="save-settings" class="btn primary">Save settings</button>
+            <span id="save-msg" class="muted"></span>
+          </div>
+
+          <div class="storage-note muted">
+            Detections are never deleted by age. They are only removed
+            oldest-first when free disk space drops below 5%.
+          </div>
+        </div>
+      </section>
+
+      <div id="lightbox" class="lightbox hidden">
+        <div class="lightbox-inner">
+          <img id="lightbox-img" src="" alt="" />
+          <div id="lightbox-caption" class="muted"></div>
+          <div class="lightbox-actions">
+            <a id="lightbox-clip" class="btn hidden" rel="noopener">Download clip</a>
+            <button id="lightbox-close" class="btn">Close (Esc)</button>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <script src="/static/js/app.js"></script>
+  </body>
+</html>
