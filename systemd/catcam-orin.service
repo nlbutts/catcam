@@ -1,0 +1,24 @@
+# CatCam as a system-level service on the Jetson Orin.
+# Install: sudo cp systemd/catcam-orin.service /etc/systemd/system/catcam.service
+#          sudo systemctl daemon-reload && sudo systemctl enable --now catcam.service
+# Logs:    journalctl -u catcam.service -f
+[Unit]
+Description=CatCam - Tapo RTSP cat detection monitor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=orin
+Group=orin
+WorkingDirectory=/home/orin/projects/catcam
+ExecStart=/home/orin/projects/catcam/.venv/bin/python app.py
+# Jetson GPU libraries: libcusparseLt etc. (torch) and TensorRT (ultralytics)
+Environment=LD_LIBRARY_PATH=/home/orin/jetson_libs/usr/lib/aarch64-linux-gnu
+Environment=PYTHONPATH=/home/orin/jetson_libs/usr/lib/python3.10/dist-packages
+Environment=PYTHONUNBUFFERED=1
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

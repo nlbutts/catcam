@@ -114,7 +114,8 @@ python3 -m venv --system-site-packages .venv
 # Install the remaining deps manually:
 .venv/bin/pip install ultralytics==8.4.123 --no-deps
 .venv/bin/pip install matplotlib pillow psutil polars nvidia-ml-py \
-    ultralytics-thop "filelock>=3.16.1" onnx onnxslim
+    ultralytics-thop "filelock>=3.16.1" onnx onnxslim \
+    "numpy<2" "sympy==1.13.1" "ml_dtypes<0.6"
 
 # ultralytics reads torchvision's package metadata at import time; a stub
 # dist-info satisfies it without installing the (broken) package:
@@ -128,18 +129,20 @@ PYTHONPATH=/home/orin/jetson_libs/usr/lib/python3.10/dist-packages \
 .venv/bin/python -c "from ultralytics import YOLO; YOLO('models/yolo26n.pt').export(format='engine', imgsz=640, half=True, device=0)"
 ```
 
-The Orin's systemd unit needs two extra `Environment` lines so torch finds
-`libcusparseLt` and TensorRT's Python package (mirrors cam-monitor.service):
+Install as a **system-level** service on the Orin — `systemd/catcam-orin.service`
+is a system unit that runs as user `orin` and carries the two extra
+`Environment` lines (mirroring cam-monitor.service) so torch finds
+`libcusparseLt` and TensorRT's Python package:
 
-```ini
-[Service]
-Environment=LD_LIBRARY_PATH=/home/orin/jetson_libs/usr/lib/aarch64-linux-gnu
-Environment=PYTHONPATH=/home/orin/jetson_libs/usr/lib/python3.10/dist-packages
+```bash
+sudo cp systemd/catcam-orin.service /etc/systemd/system/catcam.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now catcam.service
+sudo systemctl status catcam.service --no-pager   # logs: journalctl -u catcam.service -f
 ```
 
-Install `systemd/catcam.service` as a user service as usual, plus once:
-`sudo loginctl enable-linger orin` (start at boot without a login).
-In `config.yaml` set `yolo.device: 0`, `yolo.model_path:
+Because it's a system unit it starts at boot with no lingering or login
+required. In `config.yaml` set `yolo.device: 0`, `yolo.model_path:
 models/yolo26n.engine`, and point `notification.url` at the local Home
 Assistant webhook (see [docs/homeassistant.md](docs/homeassistant.md)).
 
