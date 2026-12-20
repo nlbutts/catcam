@@ -138,3 +138,21 @@ Day vs night for yolo26x_video @0.25: day P 0.62 / R 0.88 / F1 0.73;
 night P 0.54 / R 0.74 / F1 0.62 — a big jump for IR/night frames from the
 mixed day+night training set. Detection coverage over all 610 frames:
 609/610 have ≥1 detection at conf 0.25 (383 frames with 2 at conf 0.45).
+
+## Annotated videos
+
+`tools/video_annotate.py` runs the fine-tuned YOLO26x over the raw clips at
+full frame rate (15 fps, 9,144 frames total), draws boxes + confidence and
+writes annotated H.264 MP4s (1280x720, faststart) plus per-frame detections
+JSON (original 2560x1440 pixel boxes):
+
+```bash
+.venv-rocm/bin/python tools/video_annotate.py --videos "data/1797*.mp4" \
+    --model runs/yolo26x/video/weights/best.pt \
+    --out data/video_pipeline/output --conf 0.45 --out-height 720
+```
+
+Outputs: `data/video_pipeline/output/<video>_annotated.mp4` and
+`<video>_detections.json` (fields: `fps`, `frames_processed`,
+`frames_with_cat`, `frames: [{frame, t, boxes, scores}]`). Runtime ~27 ms/frame
+on the R9700 (all 6 videos in ~4 min); annotated MP4s total ~75 MB.
