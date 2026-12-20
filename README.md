@@ -207,6 +207,12 @@ python -c "from ultralytics import YOLO; YOLO('models/yolo26n.pt').train( \
 #    yolo.model_path at it in config.yaml
 ```
 
+## Video pipeline
+
+See [docs/video_pipeline.md](docs/video_pipeline.md) for the video clip
+cat-detection pipeline (frame extraction, YOLO26n / YOLO26m-catio /
+Grounding DINO comparison, LLM reference labels, LabelMe output).
+
 ## How it works
 
 ```
