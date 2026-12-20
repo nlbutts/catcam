@@ -11,8 +11,10 @@ data/*.mp4
         ├─ video_detect.py --method grounding_dino ──► results/grounding_dino.json
         │        └─ video_postprocess.py (score/area/NMS) ──► results_post/
         ├─ LLM visual inspection ──► llm_labels.json (34 reference frames)
-        └─ video_compare.py        ──► comparison*.json + metric table
-              └─ video_make_labelme.py ──► labelme/ (images + LabelMe JSON sidecars)
+        ├─ video_compare.py        ──► comparison*.json + metric table
+        └─ video_grounded_sam.py (boxes → SAM masks → polygons) ──► results_sam/grounded_sam.json
+              └─ video_make_labelme.py ──► labelme/ (image + LabelMe polygon JSON sidecars)
+                                           labels_seg/ (YOLO-seg polygon labels)
 ```
 
 ## Commands
@@ -40,14 +42,37 @@ python tools/video_compare.py --llm data/video_pipeline/llm_labels.json \
 python tools/video_compare.py --llm data/video_pipeline/llm_labels.json \
     --results data/video_pipeline/results_post --out data/video_pipeline/comparison_post.json
 
-# 5. build the LabelMe dataset (LLM labels on reference frames, best detector elsewhere)
-python tools/video_make_labelme.py --results data/video_pipeline/results_post \
-    --method grounding_dino --llm data/video_pipeline/llm_labels.json \
-    --out data/video_pipeline/labelme
+# 5. Grounded SAM: box prompts -> SAM masks -> polygons (LLM boxes on reference
+#    frames, post-processed Grounding DINO boxes elsewhere); ~0.25 s/frame on R9700
+.venv-rocm/bin/python tools/video_grounded_sam.py \
+    --llm data/video_pipeline/llm_labels.json \
+    --boxes data/video_pipeline/results_post/grounding_dino.json \
+    --out data/video_pipeline/results_sam/grounded_sam.json --device cuda
 
-# 6. view / edit the labels
+# 6. build the LabelMe dataset (polygon segmentation-mask shapes) + YOLO-seg labels
+python tools/video_make_labelme.py --polygons data/video_pipeline/results_sam/grounded_sam.json \
+    --llm data/video_pipeline/llm_labels.json \
+    --out data/video_pipeline/labelme --seg-out data/video_pipeline/labels_seg
+
+# 7. view / edit the labels
 .venv-labelme/bin/labelme data/video_pipeline/labelme
 ```
+
+## Grounding DINO → segmentation masks (Grounded SAM)
+
+Grounding DINO only outputs bounding boxes; segmentation masks come from
+**Grounded SAM**: Grounding DINO boxes prompt SAM (`facebook/sam-vit-base`),
+which returns pixel masks. Each box yields 3 candidate masks; the one with
+the highest predicted IoU is kept and converted to a polygon
+(`cv2.findContours` + `approxPolyDP`).
+
+Result: **735 polygons over 503/610 frames** (mean SAM IoU score 0.944,
+median mask area ~35.5k px). The LabelMe dataset
+(`data/video_pipeline/labelme`) now has 610 polygon shapes (`cat`,
+`description: "cat · grounded_sam · <source> · iou 0.95"`) — one per detected cat —
+and `data/video_pipeline/labels_seg/` has the matching YOLO-seg polygon
+labels (`0 x1 y1 ...` normalized). 107 frames have no polygon (no boxes /
+SAM rejected tiny masks).
 
 ## Results (6 videos, 610 sampled frames, 34 LLM-labeled reference frames)
 

@@ -86,6 +86,7 @@ def main() -> int:
         seg_lines = []
 
         if name in polys:
+            # Polygons are authoritative for this frame (may be empty = no cats).
             for p in polys[name].get("polygons", []):
                 pts = [[round(float(x), 1), round(float(y), 1)] for x, y in p["points"]]
                 shapes.append({
@@ -98,8 +99,7 @@ def main() -> int:
                     f"{min(1.0, max(0.0, x / W)):.6f} {min(1.0, max(0.0, y / H)):.6f}"
                     for x, y in pts))
             counts["poly"] += 1
-
-        if not shapes and name in llm and not args.no_llm:
+        elif name in llm and not args.no_llm:
             for b in llm[name]["boxes"]:
                 x1, y1, x2, y2 = [float(v) for v in b]
                 shapes.append({
@@ -109,9 +109,9 @@ def main() -> int:
                     "shape_type": "rectangle", "flags": {}, "mask": None,
                 })
             counts["llm"] += 1
-        elif not shapes:
+        else:
             entry = det["frames"].get(name)
-            if entry:
+            if entry and entry.get("boxes"):
                 for b, s in zip(entry["boxes"], entry.get("scores", [1.0] * len(entry["boxes"]))):
                     if s < args.min_score:
                         continue
