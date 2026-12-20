@@ -98,6 +98,7 @@ class CountingSettings:
 
     window_sec: float = 3.0        # sliding window for the median count
     stable_sec: float = 2.0        # new count must persist this long to fire
+    hold_sec: float = 10.0         # presence hysteresis: stay "in view" this long after last detection
     notify_increases: bool = False  # also notify when cats arrive
 
 
@@ -126,7 +127,7 @@ class Settings:
     notification: NotificationSettings
     runtime: RuntimeSettingsSeed
     web: WebSettings
-    version: str = "1.0.1"
+    version: str = "1.0.2"
 
     def runtime_defaults(self) -> dict[str, Any]:
         r = self.runtime
@@ -161,7 +162,7 @@ def load_settings(path: Path | str | None = None) -> Settings:
         notification=_build(NotificationSettings, raw.get("notification")),
         runtime=_build(RuntimeSettingsSeed, raw.get("settings")),
         web=_build(WebSettings, raw.get("web")),
-        version=str(raw.get("version", "1.0.1")),
+        version=str(raw.get("version", "1.0.2")),
     )
 
 

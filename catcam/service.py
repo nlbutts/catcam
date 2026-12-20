@@ -71,6 +71,9 @@ class MonitorService:
         self._last_live_encode = 0.0
         self._last_frame_ts = 0.0
         self._last_detection_ts = 0.0
+        self._last_target_ts = 0.0
+        self._last_target_conf = 0.0
+        self._last_seen_count = 0
         self._is_recording = False
 
     # -- public API ------------------------------------------------------------
@@ -158,6 +161,29 @@ class MonitorService:
 
     def _handle_detection(self, timestamp: float, detection: DetectionResult) -> None:
         target_conf = max((d.confidence for d in detection.detections), default=0.0)
+        raw_count = len(detection.detections)
+
+        # Presence hysteresis: once a cat has been detected, keep reporting
+        # "cat present" for `hold_sec` after the last detection so a brief
+        # detection dropout (mesh, shading, occlusion) doesn't make the UI
+        # flash CLEAR.
+        hold_sec = max(float(self._cfg.counting.hold_sec), 0.0)
+        if detection.target_present:
+            self._last_target_ts = timestamp
+            self._last_target_conf = target_conf
+            self._last_seen_count = raw_count
+        in_hold = (
+            hold_sec > 0
+            and self._last_target_ts > 0
+            and (timestamp - self._last_target_ts) < hold_sec
+        )
+        cat_visible = detection.target_present or in_hold
+        shown_conf = (
+            target_conf
+            if detection.target_present
+            else (self._last_target_conf if in_hold else 0.0)
+        )
+
         holdoff = float(self._settings.get("holdoff", 30))
         in_holdoff = (
             self._last_detection_ts > 0
@@ -165,8 +191,8 @@ class MonitorService:
         )
 
         self._status_update({
-            "cat_present": detection.target_present,
-            "confidence": round(target_conf, 3),
+            "cat_present": cat_visible,
+            "confidence": round(shown_conf, 3),
             "fps": self._compute_fps(),
             "inference_ms": detection.inference_time_ms,
             "model_loaded": self._detector.model_loaded,
@@ -175,7 +201,13 @@ class MonitorService:
 
         # Cat count tracking — runs every frame, independent of clip
         # recording and hold-off, so departures are always reported.
-        count_event = self._counter.update(len(detection.detections), timestamp)
+        # While inside the hysteresis window, a zero-detection frame feeds
+        # the last known count instead of 0, so the count (and its
+        # decrease notifications) only changes after `hold_sec` of absence.
+        feed_count = raw_count
+        if raw_count == 0 and in_hold:
+            feed_count = max(1, self._last_seen_count, self._counter.count or 0)
+        count_event = self._counter.update(feed_count, timestamp)
         self._status_update({"cat_count": self._counter.count or 0})
         if count_event is not None:
             self._handle_count_event(count_event)
