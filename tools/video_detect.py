@@ -37,6 +37,7 @@ YOLO_MODELS = {
         ROOT / "runs" / "detect" / "data" / "training" / "runs"
         / "yolo26m-catio-gpu" / "weights" / "best.pt"
     ),
+    "yolo26x_video": str(ROOT / "runs" / "yolo26x" / "video" / "weights" / "best.pt"),
 }
 
 
@@ -147,7 +148,7 @@ def run_grounding_dino(frames: list[Path], device: str, conf: float,
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--method", required=True,
-                    choices=["yolo26n", "yolo26m_catio", "grounding_dino"])
+                    choices=["yolo26n", "yolo26m_catio", "yolo26x_video", "grounding_dino"])
     ap.add_argument("--frames", default="data/video_pipeline/frames")
     ap.add_argument("--out", default="data/video_pipeline/results")
     ap.add_argument("--device", default="0", help="0 for yolo (GPU), cuda for dino")

@@ -103,3 +103,38 @@ The LabelMe dataset (`data/video_pipeline/labelme`, 610 frames, 735 shapes)
 uses the LLM labels on the 34 reference frames and the post-processed
 Grounding DINO boxes on the other 576 frames. Each shape's `description`
 records the source and confidence, e.g. `cat · grounding_dino 0.32`.
+
+## YOLO26x fine-tuned on 127 LabelMe images
+
+After hand-reviewing the LabelMe set down to 127 images (245 `cat` polygons,
+79 night + 48 day frames), a **YOLO26x** model (`models/yolo26x.pt`, 55.6M
+params) was fine-tuned on the R9700:
+
+```bash
+# labels from LabelMe polygons -> YOLO bbox (+ YOLO-seg polygons)
+python tools/labelme_to_yolo.py --labelme data/video_pipeline/labelme \
+    --out data/video_pipeline/labels_yolo --seg-out data/video_pipeline/labels_yolo_seg
+python tools/build_dataset.py --frames data/video_pipeline/labelme \
+    --labels data/video_pipeline/labels_yolo --out data/video_pipeline/dataset --val-frac 0.15
+# train (108 train / 19 val; 80 epochs ~8 min on R9700)
+.venv-rocm/bin/python -c "from ultralytics import YOLO; \
+    YOLO('models/yolo26x.pt').train(data='data/video_pipeline/dataset/data.yaml', \
+    epochs=80, imgsz=640, batch=8, device=0, project='runs/yolo26x', name='video', plots=False)"
+# run on the 610 video frames
+.venv-rocm/bin/python tools/video_detect.py --method yolo26x_video --device 0 --conf 0.25
+```
+
+Validation (19 images): P 0.91, R 1.00, mAP50 0.988, mAP50-95 0.875.
+Run on the 610 video frames (~31 ms/frame on R9700), vs the 34 LLM reference
+frames (only 6 of which were in the training set):
+
+| method | ref P | ref R | ref F1 | mean IoU |
+|---|---|---|---|---|
+| grounding_dino @0.25 + post | 0.52 | 0.52 | 0.52 | 0.65 |
+| **yolo26x_video @0.25** | 0.57 | **0.80** | **0.67** | 0.66 |
+| yolo26x_video @0.50 | **0.64** | **0.80** | **0.71** | – |
+
+Day vs night for yolo26x_video @0.25: day P 0.62 / R 0.88 / F1 0.73;
+night P 0.54 / R 0.74 / F1 0.62 — a big jump for IR/night frames from the
+mixed day+night training set. Detection coverage over all 610 frames:
+609/610 have ≥1 detection at conf 0.25 (383 frames with 2 at conf 0.45).
