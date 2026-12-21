@@ -46,6 +46,22 @@ async function pollStatus() {
     $("cat-overlay").classList.toggle("hidden", !s.cat_present);
     $("cat-count").textContent = s.cat_count ?? 0;
 
+    // Jetson telemetry (tegrastats) — shown only when available
+    const t = s.telemetry || {};
+    document.querySelectorAll("[data-telemetry]").forEach((el) => {
+      el.classList.toggle("hidden", !t.available);
+    });
+    if (t.available) {
+      $("power-w").textContent =
+        t.power_mw != null ? `${(t.power_mw / 1000).toFixed(1)} W` : "-- W";
+      $("gpu-util").textContent = t.gpu_util != null ? `${t.gpu_util} %` : "-- %";
+      $("cpu-util").textContent = t.cpu_util != null ? `${t.cpu_util} %` : "-- %";
+      $("cpu-temp").textContent =
+        t.cpu_temp_c != null ? `${t.cpu_temp_c.toFixed(1)} °C` : "-- °C";
+      $("gpu-temp").textContent =
+        t.gpu_temp_c != null ? `${t.gpu_temp_c.toFixed(1)} °C` : "-- °C";
+    }
+
     // Recording / cooldown state
     setStateBadge($("recording-state"), s.recording_state || "monitoring");
     $("recording-overlay").classList.toggle(

@@ -21,6 +21,7 @@ from .notifier import Notifier, build_notifier
 from .settings_store import SettingsStore
 from .storage.db import Database
 from .storage.detections import DetectionStore
+from .telemetry import Telemetry
 
 LOGGER = logging.getLogger(__name__)
 
@@ -46,6 +47,7 @@ class MonitorService:
             stable_sec=self._cfg.counting.stable_sec,
         )
         self._notifier: Notifier = build_notifier(self._cfg.notification)
+        self._telemetry = Telemetry()
         self._thread: Optional[threading.Thread] = None
         self._sweep_thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
@@ -98,6 +100,7 @@ class MonitorService:
             target=self._sweep_loop, name="disk-sweep", daemon=True
         )
         self._sweep_thread.start()
+        self._telemetry.start()
 
     def stop(self) -> None:
         self._stop.set()
@@ -105,6 +108,7 @@ class MonitorService:
             self._thread.join(timeout=5)
         if self._sweep_thread and self._sweep_thread.is_alive():
             self._sweep_thread.join(timeout=5)
+        self._telemetry.stop()
         self._camera.stop()
         self._db.close()
 
@@ -127,6 +131,7 @@ class MonitorService:
         snapshot["camera_fps"] = camera["fps"]
         snapshot["camera_reconnects"] = camera["reconnects"]
         snapshot["camera_last_error"] = camera["last_error"]
+        snapshot["telemetry"] = self._telemetry.snapshot()
         return snapshot
 
     # -- main loop ---------------------------------------------------------------
