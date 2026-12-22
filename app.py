@@ -65,7 +65,9 @@ def create_app() -> Flask:
     def api_detection_image(relative: str):
         root = settings.storage.detection_base
         target = (root / relative).resolve()
-        if not str(target).startswith(str(root)) or not target.exists():
+        # is_relative_to, not startswith: a sibling dir sharing the path
+        # prefix (e.g. "<root>_backup") must not pass the check.
+        if not target.is_relative_to(root) or not target.exists():
             abort(404)
         return send_file(target, mimetype="image/jpeg", conditional=True)
 
@@ -73,7 +75,7 @@ def create_app() -> Flask:
     def api_clip(relative: str):
         root = settings.recording.clip_base
         target = (root / relative).resolve()
-        if not str(target).startswith(str(root)) or not target.exists():
+        if not target.is_relative_to(root) or not target.exists():
             abort(404)
         return send_file(target, mimetype="video/mp4", as_attachment=True,
                          download_name=target.name)

@@ -161,8 +161,15 @@ class MonitorService:
                 self._stop.wait(1.0)
                 continue
 
-            self._maybe_encode_live(detection.annotated_frame)
-            self._handle_detection(ts, detection)
+            try:
+                self._maybe_encode_live(detection.annotated_frame)
+                self._handle_detection(ts, detection)
+            except Exception:
+                # A single bad frame (e.g. a transient SQLite error while
+                # saving a detection) must not kill the monitor loop.
+                LOGGER.error("frame handling failed", exc_info=True)
+                self._stop.wait(1.0)
+                continue
 
     def _handle_detection(self, timestamp: float, detection: DetectionResult) -> None:
         target_conf = max((d.confidence for d in detection.detections), default=0.0)
@@ -234,18 +241,23 @@ class MonitorService:
             )
         detection_id = row["id"] if row else None
 
-        self._is_recording = True
         self._last_detection_ts = time.time()
         LOGGER.info(
             "cat detected (conf=%.2f) → snapshot + %.0fs clip",
             target_conf, recording_length,
         )
 
+        # Only latch "recording" once a clip writer actually started: with no
+        # detection row (snapshot failed) or a refused clip start there will
+        # never be a _clip_done callback to reset the flag, and the service
+        # would be stuck in "saving" forever.
+        recording_started = False
         if detection_id is not None:
+            self._is_recording = True
             clip_path = (
                 self._cfg.recording.clip_base / f"clip_{detection_id}_{int(timestamp)}.mp4"
             )
-            started = self._camera.record_clip(
+            recording_started = self._camera.record_clip(
                 clip_path,
                 recording_length,
                 self._cfg.recording.clip_fps,
@@ -253,10 +265,13 @@ class MonitorService:
                     detection_id, result, frames
                 ),
             )
-            if not started:
+            if not recording_started:
                 self._is_recording = False
 
-        self._status_update({"recording_state": "saving", "detection_id": detection_id})
+        self._status_update({
+            "recording_state": "saving" if recording_started else "cooldown",
+            "detection_id": detection_id,
+        })
 
     def _clip_done(
         self, detection_id: Optional[int], clip_path: Optional[Path], frames_written: int

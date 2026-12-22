@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -64,11 +65,22 @@ def main() -> int:
         except Exception as exc:  # noqa: BLE001
             print(f"WARN: cannot probe {video}: {exc}")
             continue
+        # Exact "<stem>_<index>.jpg" match: a plain "<stem>_*.jpg" glob would
+        # also catch frames of another video whose name extends this stem
+        # (e.g. clip_1_*.jpg matching clip_11_… frames). Stale frames from an
+        # earlier run of this video are removed first so the manifest never
+        # mixes in frames from a previous --fps extraction.
+        stem_re = re.compile(rf"^{re.escape(video.stem)}_(\d+)\.jpg$")
+        for stale in (p for p in out.glob("*.jpg") if stem_re.match(p.name)):
+            stale.unlink()
         pattern = str(out / f"{video.stem}_%04d.jpg")
         cmd = ["ffmpeg", "-loglevel", "error", "-i", str(video),
                "-vf", f"fps={args.fps}", "-q:v", str(args.quality), pattern]
         subprocess.run(cmd, check=True)
-        frames = sorted(out.glob(f"{video.stem}_*.jpg"))
+        frames = sorted(
+            (p for p in out.glob("*.jpg") if stem_re.match(p.name)),
+            key=lambda p: int(stem_re.match(p.name).group(1)),
+        )
         for i, f in enumerate(frames):
             manifest.append({
                 "name": f.name,

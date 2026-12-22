@@ -295,6 +295,9 @@ class RtspCamera:
             LOGGER.error("clip writer crashed", exc_info=True)
             if proc is not None and proc.poll() is None:
                 proc.kill()
+            # Never leave a partial/orphan clip behind: nothing references
+            # it in the DB, so the disk sweep would never remove it.
+            out_path.unlink(missing_ok=True)
             result = None
         finally:
             with self._subs_lock:

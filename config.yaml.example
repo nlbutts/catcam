@@ -66,7 +66,7 @@ settings:
   jpeg_quality: 75
   live_fps: 12
 
-version: 1.0.8
+version: 1.0.9
 
 web:
   host: 0.0.0.0
