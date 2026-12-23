@@ -22,6 +22,7 @@ from .settings_store import SettingsStore
 from .storage.db import Database
 from .storage.detections import DetectionStore
 from .telemetry import Telemetry
+from .tracking import MultiTrackTracker, TrackedDetection, TrackerParams
 
 LOGGER = logging.getLogger(__name__)
 
@@ -47,6 +48,18 @@ class MonitorService:
             stable_sec=self._cfg.counting.stable_sec,
         )
         self._notifier: Notifier = build_notifier(self._cfg.notification)
+        self._tracker = MultiTrackTracker(
+            TrackerParams(
+                confirm_hits=self._cfg.tracking.confirm_hits,
+                confirm_window=self._cfg.tracking.confirm_window,
+                tentative_max_age_sec=self._cfg.tracking.tentative_max_age_sec,
+                coast_sec=self._cfg.tracking.coast_sec,
+                damping_tau_sec=self._cfg.tracking.damping_tau_sec,
+                gate_mahalanobis_sq=self._cfg.tracking.gate_mahalanobis_sq,
+                gate_iou_min=self._cfg.tracking.gate_iou_min,
+                max_dt_sec=self._cfg.tracking.max_dt_sec,
+            )
+        )
         self._telemetry = Telemetry()
         self._thread: Optional[threading.Thread] = None
         self._sweep_thread: Optional[threading.Thread] = None
@@ -126,6 +139,10 @@ class MonitorService:
         snapshot["holdoff_remaining"] = round(remaining, 1)
         snapshot["holdoff_active"] = remaining > 0
         snapshot["detection_count"] = self._detections.count()
+        snapshot["tracking_enabled"] = bool(
+            self._settings.get("tracking_enabled", True)
+        )
+        snapshot["track_count"] = len(self._tracker.confirmed_tracks())
         camera = self._camera.status()
         snapshot["camera_connected"] = camera["connected"]
         snapshot["camera_fps"] = camera["fps"]
@@ -162,8 +179,9 @@ class MonitorService:
                 continue
 
             try:
-                self._maybe_encode_live(detection.annotated_frame)
-                self._handle_detection(ts, detection)
+                annotated, tracked = self._process_tracking(ts, image, detection)
+                self._maybe_encode_live(annotated)
+                self._handle_detection(ts, detection, tracked, annotated)
             except Exception:
                 # A single bad frame (e.g. a transient SQLite error while
                 # saving a detection) must not kill the monitor loop.
@@ -171,16 +189,87 @@ class MonitorService:
                 self._stop.wait(1.0)
                 continue
 
-    def _handle_detection(self, timestamp: float, detection: DetectionResult) -> None:
-        target_conf = max((d.confidence for d in detection.detections), default=0.0)
-        raw_count = len(detection.detections)
+    def _tracking_params(self) -> TrackerParams:
+        s = self._settings.get
+        return TrackerParams(
+            confirm_hits=int(s("tracking_confirm_hits", self._cfg.tracking.confirm_hits)),
+            confirm_window=int(s("tracking_confirm_window", self._cfg.tracking.confirm_window)),
+            tentative_max_age_sec=float(s("tracking_tentative_age_sec", self._cfg.tracking.tentative_max_age_sec)),
+            coast_sec=float(s("tracking_coast_sec", self._cfg.tracking.coast_sec)),
+            damping_tau_sec=float(s("tracking_damping_tau_sec", self._cfg.tracking.damping_tau_sec)),
+            gate_mahalanobis_sq=float(s("tracking_gate_mahalanobis_sq", self._cfg.tracking.gate_mahalanobis_sq)),
+            gate_iou_min=float(s("tracking_gate_iou_min", self._cfg.tracking.gate_iou_min)),
+            max_dt_sec=self._cfg.tracking.max_dt_sec,
+        )
+
+    def _process_tracking(
+        self, timestamp: float, image: np.ndarray, detection: DetectionResult
+    ) -> tuple[np.ndarray, Optional[list[TrackedDetection]]]:
+        """Run the Kalman tracker. Returns (annotated frame, tracked or None).
+
+        ``None`` means tracking is off and raw YOLO detections should be
+        used as before. Otherwise only confirmed tracks are returned, so
+        single-frame false positives never count or trigger clips.
+        """
+        if not bool(self._settings.get("tracking_enabled", True)):
+            self._tracker.reset()
+            return detection.annotated_frame, None
+        tracked = self._tracker.update(
+            detection.detections, timestamp, params=self._tracking_params()
+        )
+        return self._annotate_tracked(image, tracked), tracked
+
+    @staticmethod
+    def _annotate_tracked(
+        frame: np.ndarray, tracked: list[TrackedDetection]
+    ) -> np.ndarray:
+        annotated = frame.copy()
+        for t in tracked:
+            x1, y1, x2, y2 = (int(round(v)) for v in t.bbox_xyxy)
+            color = (0, 200, 255) if t.coasting else (80, 220, 100)
+            cv2.rectangle(annotated, (x1, y1), (x2, y2), color, 2 if t.coasting else 3)
+            text = f"{t.label} {t.confidence:.2f} #{t.track_id}"
+            if t.coasting:
+                text += " (coast)"
+            (tw, th), baseline = cv2.getTextSize(
+                text, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2
+            )
+            top = max(y1 - th - baseline - 6, 0)
+            cv2.rectangle(
+                annotated, (x1, top), (x1 + tw + 6, top + th + baseline + 4), color, -1
+            )
+            cv2.putText(
+                annotated, text, (x1 + 3, top + th + 2),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 2,
+            )
+        return annotated
+
+    def _handle_detection(
+        self,
+        timestamp: float,
+        detection: DetectionResult,
+        tracked: Optional[list[TrackedDetection]] = None,
+        annotated: Optional[np.ndarray] = None,
+    ) -> None:
+        if tracked is None:
+            target_conf = max((d.confidence for d in detection.detections), default=0.0)
+            raw_count = len(detection.detections)
+            target_present = detection.target_present
+            labels = detection.labels
+            annotated_frame = detection.annotated_frame
+        else:
+            target_conf = max((t.confidence for t in tracked), default=0.0)
+            raw_count = len(tracked)
+            target_present = bool(tracked)
+            labels = [t.label for t in tracked]
+            annotated_frame = annotated if annotated is not None else detection.annotated_frame
 
         # Presence hysteresis: once a cat has been detected, keep reporting
         # "cat present" for `hold_sec` after the last detection so a brief
         # detection dropout (mesh, shading, occlusion) doesn't make the UI
         # flash CLEAR.
         hold_sec = max(float(self._cfg.counting.hold_sec), 0.0)
-        if detection.target_present:
+        if target_present:
             self._last_target_ts = timestamp
             self._last_target_conf = target_conf
             self._last_seen_count = raw_count
@@ -189,10 +278,10 @@ class MonitorService:
             and self._last_target_ts > 0
             and (timestamp - self._last_target_ts) < hold_sec
         )
-        cat_visible = detection.target_present or in_hold
+        cat_visible = target_present or in_hold
         shown_conf = (
             target_conf
-            if detection.target_present
+            if target_present
             else (self._last_target_conf if in_hold else 0.0)
         )
 
@@ -224,7 +313,7 @@ class MonitorService:
         if count_event is not None:
             self._handle_count_event(count_event)
 
-        if not detection.target_present or self._is_recording or in_holdoff:
+        if not target_present or self._is_recording or in_holdoff:
             state = (
                 "saving" if self._is_recording else ("cooldown" if in_holdoff else "monitoring")
             )
@@ -233,11 +322,11 @@ class MonitorService:
 
         # Confirmed cat → snapshot + clip, then hold off.
         recording_length = float(self._settings.get("recording_length", 15))
-        snapshot_jpeg = self._encode_jpeg(detection.annotated_frame, quality=88)
+        snapshot_jpeg = self._encode_jpeg(annotated_frame, quality=88)
         row = None
         if snapshot_jpeg is not None:
             row = self._detections.save_snapshot(
-                snapshot_jpeg, target_conf, detection.labels, timestamp
+                snapshot_jpeg, target_conf, labels, timestamp
             )
         detection_id = row["id"] if row else None
 

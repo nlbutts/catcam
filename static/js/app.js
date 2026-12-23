@@ -211,6 +211,15 @@ async function loadSettings() {
     $("set-quality").value = s.jpeg_quality;
     $("quality-value").textContent = s.jpeg_quality;
 
+    $("set-tracking-enabled").checked = s.tracking_enabled !== false;
+    $("set-tracking-confirm-hits").value = s.tracking_confirm_hits ?? 3;
+    $("set-tracking-confirm-window").value = s.tracking_confirm_window ?? 5;
+    $("set-tracking-tentative-age").value = s.tracking_tentative_age_sec ?? 0.5;
+    $("set-tracking-coast").value = s.tracking_coast_sec ?? 2;
+    $("set-tracking-damping").value = s.tracking_damping_tau_sec ?? 1;
+    $("set-tracking-gate").value = s.tracking_gate_mahalanobis_sq ?? 9.21;
+    $("set-tracking-gate-iou").value = s.tracking_gate_iou_min ?? 0.1;
+
     const select = $("set-resolution");
     select.innerHTML = "";
     (s.live_resolutions || []).forEach((r) => {
@@ -240,6 +249,14 @@ $("save-settings").addEventListener("click", async () => {
     live_height: h,
     live_fps: parseInt($("set-live-fps").value, 10),
     jpeg_quality: parseInt($("set-quality").value, 10),
+    tracking_enabled: $("set-tracking-enabled").checked,
+    tracking_confirm_hits: parseInt($("set-tracking-confirm-hits").value, 10),
+    tracking_confirm_window: parseInt($("set-tracking-confirm-window").value, 10),
+    tracking_tentative_age_sec: parseFloat($("set-tracking-tentative-age").value),
+    tracking_coast_sec: parseFloat($("set-tracking-coast").value),
+    tracking_damping_tau_sec: parseFloat($("set-tracking-damping").value),
+    tracking_gate_mahalanobis_sq: parseFloat($("set-tracking-gate").value),
+    tracking_gate_iou_min: parseFloat($("set-tracking-gate-iou").value),
   };
   const msg = $("save-msg");
   try {

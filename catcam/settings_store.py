@@ -20,6 +20,13 @@ _LIMITS: dict[str, tuple[float, float]] = {
     "live_height": (120, 2160),
     "jpeg_quality": (10, 95),
     "live_fps": (1, 30),
+    "tracking_confirm_hits": (1, 10),
+    "tracking_confirm_window": (2, 30),
+    "tracking_tentative_age_sec": (0.1, 2.0),
+    "tracking_coast_sec": (0.5, 10.0),
+    "tracking_damping_tau_sec": (0.3, 5.0),
+    "tracking_gate_mahalanobis_sq": (1.0, 50.0),
+    "tracking_gate_iou_min": (0.0, 0.5),
 }
 
 

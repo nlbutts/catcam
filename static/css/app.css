@@ -379,6 +379,17 @@ main {
   margin-top: 0;
 }
 
+.settings-section {
+  margin: 24px 0 8px;
+  font-size: 1.05rem;
+}
+
+.field input[type="checkbox"] {
+  accent-color: var(--accent);
+  width: 20px;
+  height: 20px;
+}
+
 .settings-form {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));

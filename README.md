@@ -27,6 +27,10 @@ Keep the version in sync in `catcam/__init__.py` (`__version__`),
 
 - **Live stream** in the browser (MJPEG) with cat bounding boxes drawn on
 - **Cat detection** with YOLO26n — CPU (~17 ms/frame) or Jetson GPU/TensorRT
+- **Cat tracking**: Kalman constant-velocity tracker smooths detections,
+  confirms tracks before counting (so single-frame false positives never
+  fire), and coasts through missed detections before dropping a track.
+  Tunable in the Settings tab.
 - **Cat counting**: smoothed count of cats in view (sliding-window median +
   stability confirmation, so flicker never fires and real changes never are)
 - **Notifications** when the count drops (any decrement, including "cat

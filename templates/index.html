@@ -153,6 +153,63 @@
             </label>
           </div>
 
+          <h3 class="settings-section">Cat tracking (Kalman)</h3>
+          <p class="muted">
+            The tracker smooths detections with a constant-velocity Kalman
+            filter, confirms tracks before counting them, and coasts through
+            missed detections before dropping a track.
+          </p>
+
+          <div class="settings-form">
+            <label class="field">
+              <span class="field-label">Enable Kalman cat tracking</span>
+              <input id="set-tracking-enabled" type="checkbox" checked />
+              <span class="field-hint">Off: raw YOLO detections drive counting and clip triggers.</span>
+            </label>
+
+            <label class="field">
+              <span class="field-label">Confirm after hits</span>
+              <input id="set-tracking-confirm-hits" type="number" min="1" max="10" step="1" />
+              <span class="field-hint">Detections needed before a track counts as a real cat.</span>
+            </label>
+
+            <label class="field">
+              <span class="field-label">Confirm window (frames)</span>
+              <input id="set-tracking-confirm-window" type="number" min="2" max="30" step="1" />
+              <span class="field-hint">Those hits must fall within this many recent frames.</span>
+            </label>
+
+            <label class="field">
+              <span class="field-label">Tentative track age (s)</span>
+              <input id="set-tracking-tentative-age" type="number" min="0.1" max="2" step="0.1" />
+              <span class="field-hint">Unconfirmed tracks are discarded after this long without a hit.</span>
+            </label>
+
+            <label class="field">
+              <span class="field-label">Coast duration (s)</span>
+              <input id="set-tracking-coast" type="number" min="0.5" max="10" step="0.5" />
+              <span class="field-hint">Confirmed tracks keep counting this long after the last detection.</span>
+            </label>
+
+            <label class="field">
+              <span class="field-label">Velocity damping (s)</span>
+              <input id="set-tracking-damping" type="number" min="0.3" max="5" step="0.1" />
+              <span class="field-hint">While coasting, velocity decays with this time constant.</span>
+            </label>
+
+            <label class="field">
+              <span class="field-label">Gate distance (χ²)</span>
+              <input id="set-tracking-gate" type="number" min="1" max="50" step="0.1" />
+              <span class="field-hint">Maximum Mahalanobis distance for associating a detection to a track.</span>
+            </label>
+
+            <label class="field">
+              <span class="field-label">Minimum gate IoU</span>
+              <input id="set-tracking-gate-iou" type="number" min="0" max="0.5" step="0.05" />
+              <span class="field-hint">Predicted-vs-measured box overlap required to associate.</span>
+            </label>
+          </div>
+
           <div class="settings-actions">
             <button id="save-settings" class="btn primary">Save settings</button>
             <span id="save-msg" class="muted"></span>

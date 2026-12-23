@@ -90,6 +90,30 @@ class RuntimeSettingsSeed:
     live_height: int = 540
     jpeg_quality: int = 75
     live_fps: int = 12
+    # Kalman cat tracking (editable in the Settings UI).
+    tracking_enabled: bool = True
+    tracking_confirm_hits: int = 3
+    tracking_confirm_window: int = 5
+    tracking_tentative_age_sec: float = 0.5
+    tracking_coast_sec: float = 2.0
+    tracking_damping_tau_sec: float = 1.0
+    tracking_gate_mahalanobis_sq: float = 9.21
+    tracking_gate_iou_min: float = 0.1
+
+
+@dataclass(slots=True)
+class TrackingSettings:
+    """Kalman cat-tracking defaults (runtime values are editable in the UI)."""
+
+    enabled: bool = True
+    confirm_hits: int = 3
+    confirm_window: int = 5
+    tentative_max_age_sec: float = 0.5
+    coast_sec: float = 2.0
+    damping_tau_sec: float = 1.0
+    gate_mahalanobis_sq: float = 9.21
+    gate_iou_min: float = 0.1
+    max_dt_sec: float = 0.5
 
 
 @dataclass(slots=True)
@@ -124,10 +148,11 @@ class Settings:
     recording: RecordingSettings
     storage: StorageSettings
     counting: CountingSettings
+    tracking: TrackingSettings
     notification: NotificationSettings
     runtime: RuntimeSettingsSeed
     web: WebSettings
-    version: str = "1.0.9"
+    version: str = "1.0.10"
 
     def runtime_defaults(self) -> dict[str, Any]:
         r = self.runtime
@@ -139,6 +164,14 @@ class Settings:
             "live_height": r.live_height,
             "jpeg_quality": r.jpeg_quality,
             "live_fps": r.live_fps,
+            "tracking_enabled": r.tracking_enabled,
+            "tracking_confirm_hits": r.tracking_confirm_hits,
+            "tracking_confirm_window": r.tracking_confirm_window,
+            "tracking_tentative_age_sec": r.tracking_tentative_age_sec,
+            "tracking_coast_sec": r.tracking_coast_sec,
+            "tracking_damping_tau_sec": r.tracking_damping_tau_sec,
+            "tracking_gate_mahalanobis_sq": r.tracking_gate_mahalanobis_sq,
+            "tracking_gate_iou_min": r.tracking_gate_iou_min,
         }
 
 
@@ -159,10 +192,11 @@ def load_settings(path: Path | str | None = None) -> Settings:
         recording=_build(RecordingSettings, raw.get("recording")),
         storage=_build(StorageSettings, raw.get("storage")),
         counting=_build(CountingSettings, raw.get("counting")),
+        tracking=_build(TrackingSettings, raw.get("tracking")),
         notification=_build(NotificationSettings, raw.get("notification")),
         runtime=_build(RuntimeSettingsSeed, raw.get("settings")),
         web=_build(WebSettings, raw.get("web")),
-        version=str(raw.get("version", "1.0.9")),
+        version=str(raw.get("version", "1.0.10")),
     )
 
 
